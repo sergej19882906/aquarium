@@ -170,6 +170,7 @@ interface FishSpecies {
   pectoralW: number;
   eyeSize: number;
   speed: [number, number];
+  preferredDepth?: number; // 0 = top, 0.5 = middle, 1 = bottom
 }
 
 const SPECIES: Record<string, FishSpecies> = {
@@ -190,6 +191,7 @@ const SPECIES: Record<string, FishSpecies> = {
     dorsalH: 0.08, analH: 0.06,
     pectoralW: 0.06, eyeSize: 0.035,
     speed: [0.4, 0.7],
+    preferredDepth: 0.3, // top-middle
   },
 
   // Guppy — small body, huge flowing tail
@@ -208,6 +210,7 @@ const SPECIES: Record<string, FishSpecies> = {
     dorsalH: 0.1, analH: 0.08,
     pectoralW: 0.05, eyeSize: 0.03,
     speed: [0.3, 0.5],
+    preferredDepth: 0.2, // near top
   },
 
   // Angelfish — tall, flat, triangular body
@@ -232,6 +235,7 @@ const SPECIES: Record<string, FishSpecies> = {
     dorsalH: 0.35, analH: 0.3,
     pectoralW: 0.08, eyeSize: 0.035,
     speed: [0.2, 0.4],
+    preferredDepth: 0.5, // middle
   },
 
   // Discus — round, flat, colorful
@@ -250,6 +254,7 @@ const SPECIES: Record<string, FishSpecies> = {
     dorsalH: 0.25, analH: 0.25,
     pectoralW: 0.07, eyeSize: 0.03,
     speed: [0.15, 0.35],
+    preferredDepth: 0.6, // middle-bottom
   },
 
   // Zebra Danio — slender with horizontal stripes
@@ -268,6 +273,7 @@ const SPECIES: Record<string, FishSpecies> = {
     dorsalH: 0.06, analH: 0.06,
     pectoralW: 0.05, eyeSize: 0.025,
     speed: [0.5, 0.8],
+    preferredDepth: 0.25, // near top
   },
 
   // Tiger Barb — oval, with vertical bars
@@ -286,6 +292,7 @@ const SPECIES: Record<string, FishSpecies> = {
     dorsalH: 0.1, analH: 0.08,
     pectoralW: 0.06, eyeSize: 0.028,
     speed: [0.4, 0.7],
+    preferredDepth: 0.45, // middle
   },
 
   // Swordtail — with elongated lower tail ray
@@ -304,6 +311,7 @@ const SPECIES: Record<string, FishSpecies> = {
     dorsalH: 0.1, analH: 0.07,
     pectoralW: 0.06, eyeSize: 0.03,
     speed: [0.35, 0.6],
+    preferredDepth: 0.4, // middle-top
   },
 
   // Cardinal tetra — similar to neon but red body
@@ -323,6 +331,7 @@ const SPECIES: Record<string, FishSpecies> = {
     dorsalH: 0.06, analH: 0.06,
     pectoralW: 0.05, eyeSize: 0.025,
     speed: [0.4, 0.65],
+    preferredDepth: 0.35, // middle-top
   },
 };
 
@@ -333,14 +342,17 @@ function buildFish(species: FishSpecies): THREE.Group {
   const s = species.scale;
   const bodyGeo = species.buildBody();
 
-  // Body material — single-sided, no clearcoat to avoid double-render
+  // Body material — single-sided, with iridescent scales
   const bodyMat = new THREE.MeshPhysicalMaterial({
     color: species.bodyColor,
-    metalness: 0.25,
-    roughness: 0.2,
-    clearcoat: 0.4,
-    clearcoatRoughness: 0.1,
-    envMapIntensity: 1.5,
+    metalness: 0.4,
+    roughness: 0.15,
+    clearcoat: 0.8,
+    clearcoatRoughness: 0.05,
+    envMapIntensity: 2.0,
+    sheen: 1.0,
+    sheenRoughness: 0.2,
+    sheenColor: new THREE.Color(0x88ccff),
     side: THREE.FrontSide,
   });
 
@@ -747,6 +759,7 @@ class FishAI {
   swimFreq: number;
   baseY: number;
   vOff: number;
+  preferredDepth: number; // 0 = top, 0.5 = middle, 1 = bottom
 
   constructor(mesh: THREE.Group, sp: FishSpecies, tw: number, th: number, td: number) {
     this.mesh = mesh;
@@ -755,6 +768,7 @@ class FishAI {
     this.swimFreq = 4 + Math.random() * 3;
     this.vOff = Math.random() * Math.PI * 2;
     this.wanderTimer = Math.random() * 5;
+    this.preferredDepth = sp.preferredDepth || 0.5;
 
     const wt = th / 2 - 0.3;
     const wb = -th / 2 + 0.4;
@@ -763,8 +777,13 @@ class FishAI {
     this.minY = wb; this.maxY = wt;
     this.minZ = -td / 2 + m; this.maxZ = td / 2 - m;
 
+    // Start at preferred depth
+    const depthRange = 0.3; // fish stay within 30% of their preferred zone
+    const centerY = this.maxY - (this.maxY - this.minY) * this.preferredDepth;
+    const yRange = (this.maxY - this.minY) * depthRange;
+    
     const sx = this.minX + Math.random() * (this.maxX - this.minX);
-    const sy = this.minY + Math.random() * (this.maxY - this.minY);
+    const sy = centerY + (Math.random() - 0.5) * yRange;
     const sz = this.minZ + Math.random() * (this.maxZ - this.minZ);
     this.mesh.position.set(sx, sy, sz);
     this.baseY = sy;
@@ -775,13 +794,17 @@ class FishAI {
   update(time: number, dt: number, all: FishAI[]) {
     this.wanderTimer -= dt;
 
-    // Separation
+    // STRONG separation — fish never overlap
     const sep = new THREE.Vector3();
     for (const o of all) {
       if (o === this) continue;
       const d = this.mesh.position.distanceTo(o.mesh.position);
-      if (d < 0.4) {
-        sep.add(new THREE.Vector3().subVectors(this.mesh.position, o.mesh.position).divideScalar(Math.max(d * d, 0.01)));
+      const minDist = 0.6; // minimum distance between fish
+      if (d < minDist) {
+        const force = new THREE.Vector3().subVectors(this.mesh.position, o.mesh.position);
+        const strength = Math.pow((minDist - d) / minDist, 2) * 8; // strong repulsion
+        force.normalize().multiplyScalar(strength);
+        sep.add(force);
       }
     }
 
@@ -795,8 +818,8 @@ class FishAI {
     }
 
     const steer = new THREE.Vector3().subVectors(this.target, this.mesh.position).normalize().multiplyScalar(this.speed * 0.5);
-    steer.add(sep.multiplyScalar(2));
-    this.velocity.lerp(steer, 0.02);
+    steer.add(sep.multiplyScalar(5)); // strong separation force
+    this.velocity.lerp(steer, 0.03);
     this.velocity.clampLength(0, this.speed);
 
     this.mesh.position.add(this.velocity.clone().multiplyScalar(Math.min(dt * 30, 0.1)));
@@ -940,6 +963,11 @@ function App() {
 
     const pl1 = new THREE.PointLight(0x2266cc, 2, 8); pl1.position.set(-1, 1, 2); S.add(pl1);
     const pl2 = new THREE.PointLight(0xffaa44, 0.8, 6); pl2.position.set(2, -0.5, 1); S.add(pl2);
+    
+    // Additional lights for realism
+    const pl3 = new THREE.PointLight(0x44aaff, 1.5, 10); pl3.position.set(0, 2, 0); S.add(pl3);
+    const pl4 = new THREE.PointLight(0x66ddff, 1.0, 8); pl4.position.set(-2, 0, -1); S.add(pl4);
+    const pl5 = new THREE.PointLight(0xffcc88, 0.6, 6); pl5.position.set(1, -1, 1.5); S.add(pl5);
 
     const sl = new THREE.SpotLight(0x88ccff, 3, 15, Math.PI / 6, 0.5, 1);
     sl.position.set(0, 5, 0); sl.target.position.set(0, -2, 0);
@@ -1082,6 +1110,23 @@ function App() {
     const water = new THREE.Mesh(wg, wm2);
     water.rotation.x = -Math.PI / 2; water.position.y = TH / 2 - 0.1; S.add(water);
 
+    // Water volume — semi-transparent box for underwater effect
+    const waterVolumeGeo = new THREE.BoxGeometry(TW - 0.15, TH - 0.25, TD - 0.15);
+    const waterVolumeMat = new THREE.MeshPhysicalMaterial({
+      color: 0x1a5577,
+      transparent: true,
+      opacity: 0.08,
+      roughness: 0.0,
+      metalness: 0.0,
+      transmission: 0.95,
+      thickness: 2.0,
+      side: THREE.BackSide,
+      depthWrite: false,
+    });
+    const waterVolume = new THREE.Mesh(waterVolumeGeo, waterVolumeMat);
+    waterVolume.position.y = 0;
+    S.add(waterVolume);
+
     // God rays
     const rays: THREE.Mesh[] = [];
     for (let i = 0; i < 6; i++) {
@@ -1100,14 +1145,14 @@ function App() {
     // ====== FISH ======
     const fishAIs: FishAI[] = [];
 
-    // Stock the tank with specific species
+    // Stock the tank with specific species — reduced count for less crowding
     const stock: { species: string; count: number }[] = [
-      { species: 'neon', count: 6 },       // School of neon tetras
-      { species: 'cardinal', count: 5 },    // Cardinal tetras
-      { species: 'danio', count: 4 },       // Zebra danios
-      { species: 'guppy', count: 3 },       // Guppies
+      { species: 'neon', count: 4 },       // School of neon tetras
+      { species: 'cardinal', count: 3 },    // Cardinal tetras
+      { species: 'danio', count: 3 },       // Zebra danios
+      { species: 'guppy', count: 2 },       // Guppies
       { species: 'angelfish', count: 2 },   // Pair of angelfish
-      { species: 'barb', count: 4 },        // Tiger barbs
+      { species: 'barb', count: 3 },        // Tiger barbs
       { species: 'discus', count: 1 },      // Discus
       { species: 'swordtail', count: 2 },   // Swordtails
     ];
