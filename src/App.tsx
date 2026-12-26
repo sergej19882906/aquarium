@@ -431,32 +431,49 @@ class FishAI {
   targetPosition: THREE.Vector3;
   speed: number;
   wanderTimer: number;
-  bounds: { x: number; y: number; z: number };
+  // Water boundaries (inside the glass tank)
+  minX: number; maxX: number;
+  minY: number; maxY: number;
+  minZ: number; maxZ: number;
   tailPhase: number;
   swimFreq: number;
   size: number;
   verticalOffset: number;
+  baseY: number; // base Y for bobbing
 
-  constructor(mesh: THREE.Group, size: number, bounds: { x: number; y: number; z: number }) {
+  constructor(mesh: THREE.Group, size: number, tankW: number, tankH: number, tankD: number) {
     this.mesh = mesh;
     this.size = size;
-    this.bounds = bounds;
     this.speed = 0.3 + Math.random() * 0.4;
     this.tailPhase = Math.random() * Math.PI * 2;
     this.swimFreq = 4 + Math.random() * 3;
     this.verticalOffset = Math.random() * Math.PI * 2;
     this.wanderTimer = Math.random() * 5;
     
-    this.mesh.position.set(
-      (Math.random() - 0.5) * bounds.x * 0.7,
-      -bounds.y * 0.2 + Math.random() * bounds.y * 0.5,
-      (Math.random() - 0.5) * bounds.z * 0.7
-    );
+    // Strict bounds inside the tank
+    // Water surface is at tankH/2 - 0.1, floor at -tankH/2 + 0.15
+    const waterTop = tankH / 2 - 0.25;  // below water surface
+    const waterBottom = -tankH / 2 + 0.35; // above sand
+    const wallMargin = 0.4;
+    
+    this.minX = -tankW / 2 + wallMargin;
+    this.maxX = tankW / 2 - wallMargin;
+    this.minY = waterBottom;
+    this.maxY = waterTop;
+    this.minZ = -tankD / 2 + wallMargin;
+    this.maxZ = tankD / 2 - wallMargin;
+    
+    // Random start position strictly inside water
+    const startX = this.minX + Math.random() * (this.maxX - this.minX);
+    const startY = this.minY + Math.random() * (this.maxY - this.minY);
+    const startZ = this.minZ + Math.random() * (this.maxZ - this.minZ);
+    this.mesh.position.set(startX, startY, startZ);
+    this.baseY = startY;
     
     this.velocity = new THREE.Vector3(
-      (Math.random() - 0.5) * 0.5,
+      (Math.random() - 0.5) * 0.3,
       0,
-      (Math.random() - 0.5) * 0.5
+      (Math.random() - 0.5) * 0.3
     );
     
     this.targetPosition = this.mesh.position.clone();
@@ -472,16 +489,16 @@ class FishAI {
       const dist = this.mesh.position.distanceTo(other.mesh.position);
       if (dist < this.size * 5) {
         const away = new THREE.Vector3().subVectors(this.mesh.position, other.mesh.position);
-        away.divideScalar(dist * dist);
+        away.divideScalar(Math.max(dist * dist, 0.01));
         separation.add(away);
       }
     }
     
     if (this.wanderTimer <= 0) {
       this.targetPosition.set(
-        (Math.random() - 0.5) * this.bounds.x * 0.7,
-        -this.bounds.y * 0.2 + Math.random() * this.bounds.y * 0.5,
-        (Math.random() - 0.5) * this.bounds.z * 0.7
+        this.minX + Math.random() * (this.maxX - this.minX),
+        this.minY + Math.random() * (this.maxY - this.minY),
+        this.minZ + Math.random() * (this.maxZ - this.minZ)
       );
       this.wanderTimer = 2 + Math.random() * 5;
     }
@@ -497,34 +514,37 @@ class FishAI {
     toTarget.normalize().multiplyScalar(this.speed * 0.5);
     
     // Blend velocity
-    this.velocity.lerp(toTarget.add(separation.multiplyScalar(2)), 0.02);
+    const steer = toTarget.add(separation.multiplyScalar(2));
+    this.velocity.lerp(steer, 0.02);
     this.velocity.clampLength(0, this.speed);
     
-    // Apply velocity
-    this.mesh.position.add(this.velocity.clone().multiplyScalar(delta * 60));
+    // Apply velocity with capped step size
+    const step = this.velocity.clone().multiplyScalar(Math.min(delta * 30, 0.1));
+    this.mesh.position.add(step);
     
-    // Vertical bobbing
-    this.mesh.position.y += Math.sin(time * 1.2 + this.verticalOffset) * 0.001;
+    // Hard boundary clamping — fish NEVER escape the tank
+    this.mesh.position.x = THREE.MathUtils.clamp(this.mesh.position.x, this.minX, this.maxX);
+    this.mesh.position.y = THREE.MathUtils.clamp(this.mesh.position.y, this.minY, this.maxY);
+    this.mesh.position.z = THREE.MathUtils.clamp(this.mesh.position.z, this.minZ, this.maxZ);
     
-    // Boundary clamping
-    const margin = this.size * 2;
-    this.mesh.position.x = THREE.MathUtils.clamp(this.mesh.position.x, -this.bounds.x/2 + margin, this.bounds.x/2 - margin);
-    this.mesh.position.y = THREE.MathUtils.clamp(this.mesh.position.y, -this.bounds.y/2 + margin, this.bounds.y/2 - margin * 2);
-    this.mesh.position.z = THREE.MathUtils.clamp(this.mesh.position.z, -this.bounds.z/2 + margin, this.bounds.z/2 - margin);
+    // Smoothly update baseY to track the fish's clamped position
+    this.baseY += (this.mesh.position.y - this.baseY) * 0.05;
+    this.baseY = THREE.MathUtils.clamp(this.baseY, this.minY + 0.05, this.maxY - 0.05);
+    
+    // Vertical bobbing (relative to base, not accumulative)
+    this.mesh.position.y = this.baseY + Math.sin(time * 1.2 + this.verticalOffset) * 0.04;
+    this.mesh.position.y = THREE.MathUtils.clamp(this.mesh.position.y, this.minY, this.maxY);
     
     // Face direction of movement
     if (this.velocity.length() > 0.01) {
       const targetAngle = Math.atan2(this.velocity.x, this.velocity.z);
-      let currentAngle = this.mesh.rotation.y;
-      
-      // Smooth rotation
-      let angleDiff = targetAngle - currentAngle;
+      let angleDiff = targetAngle - this.mesh.rotation.y;
       while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
       while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
       this.mesh.rotation.y += angleDiff * 0.05;
       
       // Body roll
-      this.mesh.rotation.z = -angleDiff * 0.3;
+      this.mesh.rotation.z = THREE.MathUtils.clamp(-angleDiff * 0.3, -0.4, 0.4);
     }
     
     // Tail animation
@@ -803,7 +823,7 @@ function App() {
     const TW = 6; // tank width
     const TH = 3.5; // tank height
     const TD = 3.5; // tank depth
-    const bounds = { x: TW, y: TH, z: TD };
+
     const glassThickness = 0.08;
 
     // ============= LIGHTING =============
@@ -1226,7 +1246,7 @@ function App() {
     fishConfigs.forEach(config => {
       const fishMesh = createFishMesh(config.color, config.accent, config.size);
       scene.add(fishMesh);
-      const ai = new FishAI(fishMesh, config.size, bounds);
+      const ai = new FishAI(fishMesh, config.size, TW, TH, TD);
       fishAIs.push(ai);
     });
 
